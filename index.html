@@ -1502,7 +1502,7 @@ async function restoreFromDrive(){
     const j=await (await gfetch(`https://www.googleapis.com/drive/v3/files?q=${q}&orderBy=createdTime desc&pageSize=30&fields=files(id,name,createdTime,size)`)).json();
     if(!j.files?.length) return toast('Keine Sicherungen in Drive gefunden','err');
     modal(`<h2>Sicherung wiederherstellen</h2><p class="muted">Achtung: Die lokalen Daten werden durch den Stand der Sicherung ersetzt. Fehlende Dateien werden aus Drive nachgeladen.</p>
-     ${j.files.map(f=>`<div class="list-item"><div class="ic">${ic('cloud')}</div><div class="grow">${esc(f.name)}<div class="small muted">${new Date(f.createdTime).toLocaleString('de-DE')} · ${size(+f.size)}</div></div><button data-act="dorestore" data-id="${f.id}">Wiederherstellen</button></div>`).join('')}
+     ${j.files.map(f=>`<div class="list-item"><div class="ic">${ic('cloud')}</div><div class="grow">${esc(f.name)}<div class="small muted">${new Date(f.createdTime).toLocaleString('de-DE')} · ${size(+f.size)}</div></div><button class="ghost" data-act="peekbak" data-id="${f.id}">Inhalt ansehen</button><button data-act="dorestore" data-id="${f.id}">Wiederherstellen</button></div>`).join('')}
      <div class="actions"><button data-act="close">Schließen</button></div>`);
   }catch(e){toast('Fehler: '+esc(e.message||e),'err')}
 }
@@ -1519,7 +1519,8 @@ async function doRestore(driveId){
       await DB.put('files',{...m,blob:new Blob([blob],{type:m.mime})});
     }
     await DB.clear('records'); for(const r of data.records) await DB.put('records',r);
-    S.records=data.records; toast(`Wiederhergestellt (${data.records.length} Einträge, ${n} Dateien geladen)`,'ok'); render();
+    S.records=await DB.all('records'); const c={}; for(const r of S.records) c[r.type]=(c[r.type]||0)+1;
+    toast(`Wiederhergestellt: ${S.records.length} Einträge (${Object.entries(c).map(([k,v])=>v+' '+k).join(', ')}), ${n} Dateien geladen`+(S.records.length!==data.records.length?' – ACHTUNG: Es wurden weniger Einträge gespeichert als in der Sicherung stehen!':''),S.records.length!==data.records.length?'err':'ok'); render();
   }catch(e){toast('Wiederherstellung fehlgeschlagen: '+esc(e.message||e),'err')}
 }
 let dirtyTimer=null;
@@ -1722,6 +1723,10 @@ const ACT={
   backup:()=>backupToDrive(),
   restore:()=>restoreFromDrive(),
   dorestore:d=>doRestore(d.id),
+  peekbak:async d=>{toast('Prüfe Sicherung …');const data=await (await gfetch('https://www.googleapis.com/drive/v3/files/'+d.id+'?alt=media')).json();
+    const c={};for(const r of data.records||[])c[r.type]=(c[r.type]||0)+1;
+    const names={purchase:'Einkäufe',invoice:'Rechnungen',customer:'Kunden',unit:'Geräte',doc:'Dokumente',letter:'Schreiben',product:'Projekte',media:'Medien',software:'Software',repair:'Service',compliance:'Pflichten',settings:'Einstellungen'};
+    toast('<b>Inhalt:</b> '+(Object.entries(c).map(([k,v])=>v+' '+(names[k]||k)).join(', ')||'leer')+' · '+(data.files||[]).length+' Dateien','ok')},
   export:()=>exportLocal(),
   import:()=>importLocal(),
   wipe:async()=>{if(!confirm('ALLE lokalen Daten und Dateien löschen? Dies kann nicht rückgängig gemacht werden.'))return;if(prompt('Zum Bestätigen LÖSCHEN eintippen')!=='LÖSCHEN')return;
