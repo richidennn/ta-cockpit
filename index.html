@@ -1474,6 +1474,8 @@ async function driveUpload(blob,name,mime,parent){
 }
 let backupRunning=false;
 async function backupToDrive(silent=false){
+  // Schutz: ein leeres Dashboard (nur Einstellungen) darf keine Sicherung anlegen - sonst wird sie die "neueste" und ueberdeckt die echten Daten
+  if(S.records.filter(r=>r.id!=='settings').length===0){ if(!silent) toast('Keine Daten vorhanden – es wird nichts gesichert (sonst wäre die leere Sicherung die neueste).','err'); return; }
   if(backupRunning) return; backupRunning=true;
   try{
     await gEnsure(); const folder=await driveFolder(); const s=SET(); s.driveMap=s.driveMap||{};
