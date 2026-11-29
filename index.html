@@ -865,11 +865,32 @@ VIEWS.einkauf=()=>{
   const ps=list('purchase').filter(p=>(y==='all'||yr(p.date)===y)&&match(p)).sort((a,b)=>(b.date||'').localeCompare(a.date||''));
   const sum=ps.reduce((s,p)=>s+num(p.gross),0), missing=ps.filter(p=>!p.fileId).length;
   return `<div class="toolbar">${yearSelect('buyYear',y,true)}<span class="muted small">${ps.length} Belege · ${eur(sum)} ${missing?`· <span style="color:var(--warn)">${missing} ohne Beleg-Datei</span>`:''}</span><span class="sp"></span>
-   <button data-act="dupscan">${ic('copy')} Duplikate prüfen</button><button data-act="csv" data-what="purchase">${ic('dl')} CSV</button><button class="pri" data-act="new" data-type="purchase">${ic('plus')} Einkauf erfassen</button></div>`+
+   ${list('purchase').some(p=>!p.projectId)&&list('product').length?`<button data-act="assign">${ic('box')} Ohne Projekt → Projekt zuordnen</button>`:''}<button data-act="dupscan">${ic('copy')} Duplikate prüfen</button><button data-act="csv" data-what="purchase">${ic('dl')} CSV</button><button class="pri" data-act="new" data-type="purchase">${ic('plus')} Einkauf erfassen</button></div>`+
   table('purchase',[{l:'Datum',v:p=>dfmt(p.date)},{l:'Händler',v:p=>`<b>${esc(p.vendor)}</b><div class="small muted">${esc(p.desc||'')}</div>`},
     {l:'Kategorie',v:p=>`<span class="pill ${p.category===AFA_CAT?'warn':''}">${esc(p.category)}</span>`},{l:'Projekt',v:p=>esc(projName(p.projectId))},
     {l:'Beleg',v:p=>p.fileId?'<span class="pill ok">✓</span>':'<span class="pill warn">fehlt</span>'},{l:'Betrag',num:1,v:p=>`<b>${eur(p.gross)}</b>`}],ps);
 };
+// ----- Einkaeufe ohne Projekt einem Projekt zuordnen -----
+const PRIVATE_HINT=/smartwatch|amazfit/i;
+function assignForm(){
+  const prods=list('product'), open=list('purchase').filter(p=>!p.projectId).sort((a,b)=>(a.date||'').localeCompare(b.date||''));
+  if(!prods.length||!open.length) return toast('Nichts zuzuordnen','ok');
+  modal(`<h2>Einkäufe einem Projekt zuordnen</h2><form id="afrm" class="form">
+    <label class="f full">Projekt<select name="pid">${prods.map(p=>`<option value="${p.id}">${esc(p.name)}</option>`).join('')}</select></label>
+    <div class="full small muted">Haken = wird dem Projekt zugeordnet. Mögliche Privatkäufe (Smartwatch) sind nicht vorausgewählt.</div>
+    <div class="full" style="max-height:320px;overflow:auto;border:1px solid var(--line);border-radius:10px;padding:6px 10px">
+     ${open.map(p=>`<label class="list-item" style="cursor:pointer"><input type="checkbox" name="b" value="${p.id}" ${PRIVATE_HINT.test((p.desc||'')+' '+(p.vendor||''))?'':'checked'} style="width:auto;margin-right:8px"><span class="grow trunc">${dfmt(p.date)} · <b>${esc(p.vendor)}</b> – ${esc((p.desc||'').slice(0,70))}</span><b>${eur(p.gross)}</b></label>`).join('')}
+    </div>
+    <label class="f full" style="flex-direction:row;gap:8px;align-items:center"><input type="checkbox" name="clean" checked style="width:auto"> Prüf-Hinweise („⚠ prüfen …“) aus den Beschreibungen entfernen</label>
+    <div class="full actions"><button type="button" data-act="close">Abbrechen</button><button class="pri" type="submit">${ic('check')} Zuordnen</button></div></form>`);
+  $('#afrm').onsubmit=async e=>{e.preventDefault();const fd=new FormData(e.target),ids=fd.getAll('b'),pid=fd.get('pid'),clean=!!fd.get('clean');
+    let n=0;
+    for(const id of ids){const p=byId(id);if(!p)continue;p.projectId=pid;
+      if(clean&&p.desc&&/⚠/.test(p.desc)){
+        p.desc=/staubsauger/i.test(p.desc)?'Autostaubsauger GARAID 4in1 – Reinigung der Werkstatt (nur Kaufbeleg, keine USt-Rechnung)':p.desc.replace(/\s*[–-]\s*⚠.*$/,'').replace(/\.\s*⚠.*$/,'.').trim()}
+      p.updated=new Date().toISOString();await DB.put('records',p);n++}
+    closeModal();markDirty();render();toast(n+' Einkäufe dem Projekt zugeordnet','ok')};
+}
 // ----- Duplikat-Erkennung für Belege -----
 const normInv=s=>String(s||'').toLowerCase().replace(/[^a-z0-9]/g,'');
 const vendKey=s=>(String(s||'').toLowerCase().replace(/\(.*?\)/g,' ').replace(/[^a-z0-9äöüß ]/g,' ').trim().split(/\s+/)[0])||'';
@@ -1699,6 +1720,7 @@ const ACT={
   compdone:async d=>{const c=byId(d.id);c.lastDone=today();if(!INTERVAL_M[c.interval])c.status='erledigt';else c.nextDue=addMonths(c.nextDue||today(),INTERVAL_M[c.interval]);await save(c);toast('Erledigt'+(c.status==='offen'?' – nächster Termin '+dfmt(c.nextDue):''),'ok');render()},
   xml:d=>downloadXRechnung(byId(d.id)),
   dupscan:()=>dupScan(),
+  assign:()=>assignForm(),
   deldup:async d=>{const p=byId(d.id);if(!confirm(`Beleg „${p.vendor} · ${eur(p.gross)} · ${dfmt(p.date)}“ löschen?`))return;await removeRec(d.id);toast('Beleg gelöscht','ok');render();await dupScan()},
   printinv:d=>printInvoice(byId(d.id)),
   paid:async d=>{const i=byId(d.id);const dt=prompt('Zahlungsdatum (JJJJ-MM-TT):',today());if(!dt||!/^\d{4}-\d{2}-\d{2}$/.test(dt))return;i.paidDate=dt;if(!i.stornoOf)i.status='bezahlt';await save(i);toast('Als bezahlt markiert','ok');render()},
