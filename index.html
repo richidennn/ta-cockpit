@@ -1512,13 +1512,17 @@ async function doRestore(driveId){
   try{
     const data=await (await gfetch(`https://www.googleapis.com/drive/v3/files/${driveId}?alt=media`)).json();
     const s=data.records.find(r=>r.id==='settings'); const map=s?.driveMap||{};
+    // ERST die Eintraege speichern (sofort sichtbar), danach die Dateien nachladen - bricht der Download ab, sind die Daten trotzdem da
+    await DB.clear('records'); for(const r of data.records) await DB.put('records',r);
+    S.records=await DB.all('records'); render();
     const have=new Set(await DB.keys('files')); let n=0;
+    const tot=(data.files||[]).filter(m=>!have.has(m.id)&&map[m.id]).length;
+    if(tot) toast(`Einträge sind da. Lade jetzt ${tot} Dateien nach – Seite bitte offen lassen …`,'ok');
     for(const m of data.files||[]){ if(have.has(m.id)) continue; const did=map[m.id]; if(!did) continue;
-      n++; toast(`Lade Datei ${esc(m.name)}…`);
+      n++; toast(`Lade Datei ${n}/${tot}: ${esc(m.name)}…`);
       const blob=await (await gfetch(`https://www.googleapis.com/drive/v3/files/${did}?alt=media`)).blob();
       await DB.put('files',{...m,blob:new Blob([blob],{type:m.mime})});
     }
-    await DB.clear('records'); for(const r of data.records) await DB.put('records',r);
     S.records=await DB.all('records'); const c={}; for(const r of S.records) c[r.type]=(c[r.type]||0)+1;
     toast(`Wiederhergestellt: ${S.records.length} Einträge (${Object.entries(c).map(([k,v])=>v+' '+k).join(', ')}), ${n} Dateien geladen`+(S.records.length!==data.records.length?' – ACHTUNG: Es wurden weniger Einträge gespeichert als in der Sicherung stehen!':''),S.records.length!==data.records.length?'err':'ok'); render();
   }catch(e){toast('Wiederherstellung fehlgeschlagen: '+esc(e.message||e),'err')}
