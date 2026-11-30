@@ -1021,7 +1021,7 @@ function quickCustomer(cb){
   $('#qcx').onclick=()=>host.remove();
   $('#qcf').onsubmit=async e=>{e.preventDefault();const fd=new FormData(e.target);const c={type:'customer'};SCHEMA.customer.fields.forEach(f=>c[f.k]=fd.get(f.k));await save(c);host.remove();cb(c)};
 }
-const sellerSnapshot=()=>{const s=SET();return {company:s.company,owner:s.owner,street:s.street,city:s.city,email:s.email,phone:s.phone,web:s.web,taxNo:s.taxNo,vatId:s.vatId,iban:s.iban,bic:s.bic,bank:s.bank,footer:s.invFooter,logoFileId:s.logoFileId,earRegNo:s.earRegNo,showWeee:s.showWeee}};
+const sellerSnapshot=()=>{const s=SET();return {company:s.company,owner:s.owner,street:s.street,city:s.city,email:s.email,phone:s.phone,web:s.web,taxNo:s.taxNo,vatId:s.vatId,iban:s.iban,bic:s.bic,bank:s.bank,footer:s.invFooter,logoFileId:s.logoFileId,earRegNo:s.earRegNo,showWeee:s.showWeee,takeBack:!s.hideTakeBack}};
 
 async function stornoInvoice(id){
   const o=byId(id); if(!o) return;
@@ -1069,6 +1069,7 @@ async function printInvoice(inv){
   <p style="margin-top:26px">${inv.ku?'Gemäß § 19 UStG wird keine Umsatzsteuer berechnet.<br>':''}
   ${inv.stornoOf?`Diese Stornorechnung hebt die Rechnung ${esc(inv.stornoOfNo)} vollständig auf.`:inv.status==='bezahlt'?`Der Betrag wurde am ${dfmt(inv.paidDate)} dankend erhalten.`:`Bitte überweisen Sie den Betrag bis zum <b>${dfmt(due)}</b> unter Angabe der Rechnungsnummer${s.iban?' auf das unten genannte Konto':''}.`}</p>
   ${inv.note?`<p style="white-space:pre-wrap">${esc(inv.note)}</p>`:''}<p>${esc(s.footer||'')}</p>
+  ${s.takeBack&&!inv.stornoOf?`<p style="font-size:11px;color:#444;border-top:1px solid #ddd;padding-top:8px"><b>Rücknahme von Altgeräten (ElektroG):</b> Elektrogeräte gehören nicht in den Hausmüll. Wir nehmen Altgeräte kostenlos zurück – melden Sie sich ${s.email?'per E-Mail an '+esc(s.email):''}${s.email&&s.phone?' oder ':''}${s.phone?'telefonisch unter '+esc(s.phone):''}; wir holen das Gerät ab oder übernehmen den Versand und entsorgen es fachgerecht. Die Powerbank wird dabei getrennt entsorgt.</p>`:''}
   <div class="ft"><div>${esc(s.company)}<br>${esc(s.owner)}</div><div>${esc(s.street)}<br>${esc(s.city)}</div><div>${s.bank?esc(s.bank)+'<br>':''}${s.iban?'IBAN '+esc(s.iban):''}${s.bic?'<br>BIC '+esc(s.bic):''}</div><div>${s.taxNo?'St.-Nr. '+esc(s.taxNo):''}${s.email?'<br>'+esc(s.email):''}${s.showWeee&&s.earRegNo?'<br>WEEE-Reg.-Nr. '+esc(s.earRegNo):''}</div></div>
   </body></html>`);
   w.document.close();
@@ -1262,6 +1263,7 @@ VIEWS.compliance=()=>{
      ${F('lucidRegNo','LUCID-Registrierungsnr.','DE…')}${F('dualSystem','Duales System / Vertragsnr.')}
      ${F('battRegNo','Batterie-Registrierung (falls nötig)')}${F('craContact','Security-Kontakt (CRA)','security@…')}
      <label class="f full" style="flex-direction:row;align-items:center;gap:8px"><input type="checkbox" name="showWeee" ${s.showWeee?'checked':''}> WEEE-Reg.-Nr. auf Rechnungen drucken</label>
+     <label class="f full" style="flex-direction:row;align-items:center;gap:8px"><input type="checkbox" name="showTakeBack" ${s.hideTakeBack?'':'checked'}> Rücknahme-Hinweis (kostenlose Rücknahme von Altgeräten) auf Rechnungen drucken</label>
      <div class="full actions" style="margin:0"><button class="pri">${ic('check')} Speichern</button></div></form></div>
    <div class="card"><h3>${ic('bell','style="width:16px"')} Pflichten & Fristen <span style="flex:1"></span><button class="ghost" data-act="comptpl" title="Vorlagen">${ic('copy')} Vorlagen</button><button class="ghost" data-act="new" data-type="compliance" title="Neu">${ic('plus')}</button></h3>
      ${cs.length?cs.map(c=>`<div class="list-item"><div class="grow"><div class="trunc"><b>${esc(c.title)}</b></div><div class="small muted">${esc(c.authority||'')} · ${esc(c.interval||'')}${c.regNo?' · '+esc(c.regNo):''}${c.lastDone?' · zuletzt '+dfmt(c.lastDone):''}</div></div>${dueP(c)}
@@ -1277,7 +1279,7 @@ VIEWS.compliance=()=>{
    <div class="chips" style="margin-top:12px">${Object.entries(q.cats).map(([c,v])=>`<span class="pill">${esc(c)}: ${v.units} Stk. · ${kg(v.kg)}</span>`).join('')}</div>
    <p class="small muted">Grundlage sind die Rechnungen nach Rechnungsdatum (Stornos werden abgezogen) und die Gewichte aus den Projekten. Die Verpackungsmengen brauchst du für das duale System und LUCID, die Gerätemengen für die stiftung ear.</p></div>`;
 };
-POST.compliance=()=>{$('#cfrm').onsubmit=async e=>{e.preventDefault();const s=SET(),fd=new FormData(e.target);['earRegNo','earBrand','lucidRegNo','dualSystem','battRegNo','craContact'].forEach(k=>s[k]=String(fd.get(k)||'').trim());s.showWeee=!!fd.get('showWeee');await save(s);toast('Gespeichert','ok');render()}};
+POST.compliance=()=>{$('#cfrm').onsubmit=async e=>{e.preventDefault();const s=SET(),fd=new FormData(e.target);['earRegNo','earBrand','lucidRegNo','dualSystem','battRegNo','craContact'].forEach(k=>s[k]=String(fd.get(k)||'').trim());s.showWeee=!!fd.get('showWeee');s.hideTakeBack=!fd.get('showTakeBack');await save(s);toast('Gespeichert','ok');render()}};
 
 // ----- E-Rechnung (XRechnung 3.0, UN/CEFACT CII) -----
 function splitCity(s){const m=String(s||'').trim().match(/^(\d{4,5})\s+(.+)$/);return m?{zip:m[1],city:m[2]}:{zip:'',city:String(s||'').trim()}}
