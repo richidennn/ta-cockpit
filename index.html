@@ -2055,7 +2055,13 @@ async function ghPublishBrowser(s){
     const main=await ghRest('/git/ref/heads/main'), mc=await ghRest('/git/commits/'+main.object.sha);
     step(`Lade ${size(zip.size)} hoch – bitte Fenster offen lassen (1–3 Min.) …`);
     const mk=async(content)=>(await ghRest('/git/blobs',{method:'POST',body:{content,encoding:'base64'}})).sha;
-    const files=[['update.zip',await mk(await blobB64(zip.blob))],['update.zip.sig',await mk(await blobB64(sig.blob))],
+    // GitHub lehnt grosse Dateien in einem Stueck ab -> in Teilen hochladen, die Action setzt sie zusammen
+    const PART=15*1048576, nParts=Math.ceil(zip.blob.size/PART), parts=[];
+    for(let i=0;i<nParts;i++){
+      step(`Lade Teil ${i+1} von ${nParts} hoch – bitte Fenster offen lassen …`);
+      parts.push(['update.zip.part'+String(i).padStart(2,'0'),await mk(await blobB64(zip.blob.slice(i*PART,(i+1)*PART)))]);
+    }
+    const files=[...parts,['update.zip.sig',await mk(await blobB64(sig.blob))],
       ['notes.txt',await mk(await txtB64(notes+'\n'))],['version.txt',await mk(await txtB64(ver+'\n'))],
       ['sha256.txt',await mk(await txtB64(sha+'  update.zip\n'))]];
     step('Übergebe an GitHub …');
