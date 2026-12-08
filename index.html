@@ -375,7 +375,10 @@ const SCHEMA={
   {k:'date',l:'Release-Datum',t:'date',def:today},{k:'channel',l:'Kanal',t:'select',o:['Stable','Beta','Dev','Hotfix']},
   {k:'target',l:'Hardware / Zielplattform'},{k:'git',l:'Git-Commit / Tag'},
   {k:'changelog',l:'Changelog',t:'textarea',full:1},{k:'security',l:'Security-Hinweise (CVE, Fixes)',t:'textarea',full:1},
-  {k:'fileId',l:'Firmware / Software-Datei',t:'file',full:1,hash:1}]},
+  {k:'fileId',l:'Update-Datei (update.zip)',t:'file',full:1,hash:1,accept:'.zip'},
+  {k:'sigFileId',l:'Signatur (update.zip.sig)',t:'file',full:1,accept:'.sig'},
+  {k:'notesFileId',l:'Release-Text (RELEASE_x.y.z.txt) – wird als Changelog übernommen',t:'file',full:1,accept:'.txt',toText:'changelog'}],
+  beforeSave:async r=>{if(r.sigFileId){const f=await DB.get('files',r.sigFileId);if(f&&f.size!==64)throw new Error('Die Signatur-Datei muss genau 64 Byte haben (update.zip.sig aus make_update.py).')}}},
  unit:{one:'Gerät',fields:[
   {k:'serial',l:'Seriennummer',req:1},{k:'productId',l:'Projekt / Modell',t:'project',req:1},
   {k:'status',l:'Status',t:'select',o:UNIT_STATUS},{k:'firmware',l:'Firmware-Version'},
@@ -487,7 +490,7 @@ function fieldHTML(f,val){
   else if(f.t==='unit') inp=`<select name="${f.k}"><option value="">–</option>${list('unit').sort((a,b)=>String(a.serial).localeCompare(String(b.serial),undefined,{numeric:true})).map(u=>`<option value="${u.id}" ${u.id===v?'selected':''}>${esc(u.serial)} – ${esc(projName(u.productId))}</option>`).join('')}</select>`;
   else if(f.t==='secret') inp=`<span style="display:flex;gap:6px"><input name="${f.k}" type="password" autocomplete="new-password" value="${esc(v)}" style="flex:1"><button type="button" class="ghost" data-act="togsecret" title="Anzeigen / verbergen">${ic('eye')}</button></span>`;
   else if(f.t==='textarea') inp=`<textarea name="${f.k}">${esc(v)}</textarea>`;
-  else if(f.t==='file') inp=`<input type="file" name="${f.k}">${v?`<span class="small muted" data-fname="${v}">Aktuelle Datei vorhanden – neue Auswahl ersetzt sie.</span>`:''}<span class="small" data-pending></span>`;
+  else if(f.t==='file') inp=`<input type="file" name="${f.k}" ${f.accept?`accept="${f.accept}"`:''}>${v?`<span class="small muted" data-fname="${v}">Aktuelle Datei vorhanden – neue Auswahl ersetzt sie.</span>`:''}<span class="small" data-pending></span>`;
   else inp=`<input name="${f.k}" type="${f.t==='number'?'number':f.t||'text'}" ${f.t==='number'?'step="any"':''} value="${esc(v)}" ${f.req?'required':''}>`;
   return `<label class="f ${f.full?'full':''}">${lab}${inp}</label>`;
 }
@@ -511,7 +514,10 @@ function openForm(type,rec={},opts={}){
     for(const f of sc.fields){
       if(f.t==='file'){
         const file=fd.get(f.k); const chosen=(file&&file.size)?file:opts.pendingFile;
-        if(chosen){const old=r[f.k];const m=await saveFile(chosen,{hash:f.hash,pre:preHash});r[f.k]=m.id;r.fileName=m.name;if(m.sha256)r.sha256=m.sha256;if(old)await DB.del('files',old)}
+        if(chosen){const old=r[f.k];const m=await saveFile(chosen,{hash:f.hash,pre:f.k==='fileId'?preHash:null});r[f.k]=m.id;
+          if(f.k==='fileId'){r.fileName=m.name;if(m.sha256)r.sha256=m.sha256}
+          if(f.toText){const t=(await chosen.text()).trim();if(t)r[f.toText]=t}
+          if(old)await DB.del('files',old)}
       } else r[f.k]=f.t==='number'?(fd.get(f.k)===''?'':num(fd.get(f.k))):fd.get(f.k);
     }
     try{ if(sc.beforeSave) await sc.beforeSave(r); }catch(err){ return toast(esc(err.message),'err'); }
@@ -856,6 +862,9 @@ VIEWS.software=()=>{
     {l:'Geräte',v:s=>{const n=unitsOnFw(s).length;return n?`<button class="ghost" data-act="fwunits" data-id="${s.id}" title="Betroffene Geräte & Kunden">${n} Geräte →</button>`:'<span class="muted">0</span>'}},
     {l:'GitHub',v:s=>s.ghUrl?`<a href="${esc(s.ghUrl)}" target="_blank" rel="noopener"><span class="pill ok">veröffentlicht</span></a><div class="small muted">${dfmt((s.ghDate||'').slice(0,10))}</div>`
       :(s.fileName?`<button class="ghost" data-act="ghpublish" data-id="${s.id}">Veröffentlichen</button>`:'<span class="muted">–</span>')},
+    {l:'Signatur',v:s=>!s.fileId?'<span class="muted">–</span>':s.sigFileId
+      ?`<span class="pill ok">vorhanden</span> <button class="ghost" data-act="dlfile" data-id="${s.sigFileId}" title="update.zip.sig herunterladen">${ic('dl')}</button>`
+      :`<button class="ghost" data-act="swsign" data-id="${s.id}" title="update.zip mit deinem privaten Schlüssel signieren">Signieren</button>`},
     {l:'Datei / SHA-256',v:s=>s.fileName?`${esc(s.fileName)}<div class="hash" title="${s.sha256||''}">${s.sha256?s.sha256.slice(0,16)+'… <span data-act="copy" data-t="'+s.sha256+'" style="cursor:pointer">⧉</span>':''}</div>`:''}],ss);
 };
 
@@ -1514,9 +1523,18 @@ async function backupToDrive(silent=false){
     const data=JSON.stringify({app:'ta-punchpads',version:1,date:s.lastBackup,records:S.records,files});
     const stamp=s.lastBackup.slice(0,16).replace(/[:T]/g,'-');
     await driveUpload(new Blob([data],{type:'application/json'}),`ta-punchpads-daten_${stamp}.json`,'application/json',folder);
-    toast(`Sicherung in Google Drive abgeschlossen ${todo.length?`(${todo.length} neue Dateien)`:''}`,'ok'); renderNav();
+    let pruned=0; try{pruned=await pruneBackups(folder)}catch(e){console.warn('Alte Sicherungen nicht aufgeräumt:',e)}
+    toast(`Sicherung in Google Drive abgeschlossen ${todo.length?`(${todo.length} neue Dateien)`:''}${pruned?` · ${pruned} alte Sicherung(en) in den Papierkorb`:''}`,'ok'); renderNav();
   }catch(e){toast('Sicherung fehlgeschlagen: '+esc(e.message||e),'err')}
   finally{backupRunning=false}
+}
+const KEEP_BACKUPS=5;  // nur die neuesten Datenbank-Sicherungen behalten, aeltere kommen in den Drive-Papierkorb (Dateien selbst bleiben)
+async function pruneBackups(folder){
+  const q=encodeURIComponent(`'${folder}' in parents and name contains 'ta-punchpads-daten_' and trashed=false`);
+  const j=await (await gfetch(`https://www.googleapis.com/drive/v3/files?q=${q}&orderBy=createdTime desc&pageSize=200&fields=files(id,name)`)).json();
+  const old=(j.files||[]).filter(f=>/^ta-punchpads-daten_.*\.json$/.test(f.name)).slice(KEEP_BACKUPS);
+  for(const f of old) await gfetch(`https://www.googleapis.com/drive/v3/files/${f.id}`,{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({trashed:true})});
+  return old.length;
 }
 async function restoreFromDrive(){
   try{
@@ -1907,6 +1925,11 @@ async function applySoftwareUpdates(fresh){
     const proj=byId(r.projectId)||list('product').find(x=>(x.name||'').trim().toLowerCase()==='ta punchpad');
     if(proj)r.projectId=proj.id;
     r.fileId=fid;r.sha256=h;
+    const sresp=await fetch(file.path.split('/').map(encodeURIComponent).join('/')+'.sig',{cache:'no-store'}).catch(()=>null);
+    if(sresp&&sresp.ok){const sb=await sresp.blob();
+      if(sb.size===64){const sid=fid+'_sig';
+        await DB.put('files',{id:sid,blob:sb,name:'update.zip.sig',mime:'application/octet-stream',size:64,added:new Date().toISOString()});
+        r.sigFileId=sid}}
     await DB.put('records',r);n++;
   }
   S.records=await DB.all('records');render();markDirty();
@@ -1929,6 +1952,7 @@ function ghModal(html){
   document.body.append(o);return o;
 }
 ACT.ghsetup=async()=>{
+  if(!IS_LOCAL_SERVER) return ghTokenForm();
   let st={};try{st=await ghApi('status')}catch(e){return toast(esc(e.message),'err')}
   const info=st.configured?(st.ok?`<span class="pill ok">verbunden</span> ${esc(st.repo)} ${st.push?'· darf veröffentlichen':'· <b style="color:var(--bad)">Token darf NICHT schreiben</b>'}`
     :`<span class="pill" style="color:var(--bad)">Fehler</span> ${esc(st.error||'')}`):'<span class="muted">noch nicht eingerichtet</span>';
@@ -1953,17 +1977,140 @@ ACT.ghsetup=async()=>{
 };
 ACT.ghpublish=async d=>{
   const s=byId(d.id);if(!s)return;
+  if(!IS_LOCAL_SERVER) return ghPublishBrowser(s);
   if(!confirm(`Version ${s.version} jetzt auf GitHub veröffentlichen?\n\nDanach können alle Pads das Update über CHECK FOR UPDATES installieren.`))return;
   const box=document.createElement('div');box.className='toast';box.innerHTML=`<b>Veröffentliche ${esc(s.version)} …</b><br><span class="small">ca. 50 MB werden hochgeladen – bitte warten</span>`;
   $('#toast').append(box);
   try{
     const r=await ghApi('release',{version:s.version,notes:s.changelog||''});
     box.remove();
+    // von Hand hochgeladene Dateien liegen nicht in Software\<Version>\ -> direkt aus dem Browser veroeffentlichen
+    if(!r.ok&&/(Datei|Signatur) fehlt/.test(r.error||''))return ghPublishBrowser(s);
     if(!r.ok)return toast('GitHub: '+esc(r.error||'Fehler'),'err');
     s.ghUrl=r.url;s.ghDate=new Date().toISOString();s.updated=s.ghDate;
     await DB.put('records',s);S.records=await DB.all('records');render();markDirty();
     toast(`Version ${esc(s.version)} ist auf GitHub veröffentlicht`,'ok');
   }catch(e){box.remove();toast(esc(e.message),'err')}
+};
+// ----- Veroeffentlichen direkt aus dem Browser (github.io) -----
+// GitHub laesst Release-Anhaenge nicht aus dem Browser hochladen (uploads.github.com ohne CORS). Darum:
+// Dateien per Git-API in den Zweig "dashboard-upload" legen -> Action "Release aus Dashboard" im Update-Repo
+// erstellt das Release mit update.zip + update.zip.sig und loescht den Zweig wieder.
+const IS_LOCAL_SERVER=/^(localhost|127\.0\.0\.1|\[::1\])$/.test(location.hostname);
+const GH_TOK_KEY='ta_gh_token', GH_REPO_KEY='ta_gh_repo';
+let ghTokSession='';
+const ghRepo=()=>localStorage.getItem(GH_REPO_KEY)||GH_DEFAULT_REPO;
+const ghTok=()=>ghTokSession||localStorage.getItem(GH_TOK_KEY)||'';
+function ghTokenForm(after){
+  const has=!!ghTok();
+  const o=ghModal(`<h3 style="margin-top:0">GitHub-Veröffentlichung (online)</h3>
+    <div class="small" style="margin-bottom:10px">Status: ${has?'<span class="pill ok">Token vorhanden</span>':'<span class="muted">noch kein Token</span>'}</div>
+    <form class="form" id="ghbf" style="grid-template-columns:1fr;display:grid;gap:12px">
+      <label>Update-Repo (name/repo)<input name="repo" value="${esc(ghRepo())}" required></label>
+      <label>GitHub-Token ${has?'<span class="muted small">(leer lassen = bisherigen behalten)</span>':''}<input name="token" type="password" autocomplete="off" placeholder="github_pat_…"></label>
+      <label style="flex-direction:row;display:flex;gap:8px;align-items:center"><input type="checkbox" name="remember" style="width:auto" ${localStorage.getItem(GH_TOK_KEY)?'checked':''}> Token in diesem Browser merken (nur auf deinem eigenen Gerät anhaken)</label>
+      <div class="small muted" style="line-height:1.5">Token erstellen: GitHub → Settings → Developer settings → Personal access tokens →
+        <b>Fine-grained tokens</b> → Generate new token → Repository access: <b>Only select repositories</b> → nur das Update-Repo →
+        Permissions: <b>Contents: Read and write</b>. Mehr nicht. Der Token bleibt in diesem Browser und wird nie in Sicherungen/Exporte geschrieben.</div>
+      <div style="display:flex;gap:8px;justify-content:flex-end">${has?'<button type="button" class="ghost" data-x="forget">Token löschen</button>':''}<button type="button" class="ghost" data-x="close">Abbrechen</button><button class="pri">Speichern</button></div>
+    </form>`);
+  o.querySelector('[data-x=close]').onclick=()=>o.remove();
+  const fg=o.querySelector('[data-x=forget]');if(fg)fg.onclick=()=>{localStorage.removeItem(GH_TOK_KEY);ghTokSession='';o.remove();toast('Token gelöscht','ok')};
+  o.querySelector('#ghbf').onsubmit=e=>{e.preventDefault();const f=e.target,t=f.token.value.trim();
+    localStorage.setItem(GH_REPO_KEY,f.repo.value.trim()||GH_DEFAULT_REPO);
+    if(t)ghTokSession=t;
+    if(f.remember.checked&&ghTok())localStorage.setItem(GH_TOK_KEY,ghTok());else localStorage.removeItem(GH_TOK_KEY);
+    o.remove();if(ghTok()&&after)after();else toast('Gespeichert','ok')};
+}
+async function ghRest(path,opt={}){
+  const r=await fetch('https://api.github.com/repos/'+ghRepo()+path,{method:opt.method||'GET',
+    headers:{'Authorization':'Bearer '+ghTok(),'Accept':'application/vnd.github+json','X-GitHub-Api-Version':'2022-11-28',...(opt.body?{'Content-Type':'application/json'}:{})},
+    body:opt.body?JSON.stringify(opt.body):undefined});
+  let j=null;try{j=await r.json()}catch{}
+  if(opt.ok404&&r.status===404)return null;
+  if(!r.ok){const m=(j&&j.message)||('HTTP '+r.status);
+    throw new Error(r.status===401?'Token ungültig oder abgelaufen':r.status===403||r.status===404?`Kein Zugriff auf ${ghRepo()} (${m}) – Token braucht „Contents: Read and write“ für dieses Repo`:m)}
+  return j;
+}
+const blobB64=b=>new Promise((res,rej)=>{const fr=new FileReader();fr.onload=()=>res(String(fr.result).split(',')[1]);fr.onerror=()=>rej(fr.error);fr.readAsDataURL(b)});
+const txtB64=t=>blobB64(new Blob([t],{type:'text/plain'}));
+async function ghPublishBrowser(s){
+  if(!ghTok())return ghTokenForm(()=>ghPublishBrowser(s));
+  const ver=String(s.version||'').trim();
+  if(!/^\d+(\.\d+){1,3}$/.test(ver))return toast('Ungültige Version: '+esc(ver),'err');
+  const zip=s.fileId&&await DB.get('files',s.fileId), sig=s.sigFileId&&await DB.get('files',s.sigFileId);
+  if(!zip)return toast('Update-Datei (update.zip) fehlt – Software-Stand bearbeiten und ZIP auswählen','err');
+  if(!sig)return toast('Signatur fehlt – Software-Stand bearbeiten und update.zip.sig auswählen. Ohne Signatur lehnen die Pads das Update ab.','err');
+  if(sig.size!==64)return toast('Die Signatur-Datei ist keine update.zip.sig (muss 64 Byte haben)','err');
+  if(await swVerify(zip.blob,sig.blob)===false)return toast('Signatur passt nicht zu dieser ZIP – bitte neu signieren oder die passende update.zip.sig auswählen','err');
+  const notes=(s.changelog||'').trim()||('Update '+ver);
+  if(!confirm(`Version ${ver} jetzt auf GitHub (${ghRepo()}) veröffentlichen?\n\nDateien: ${zip.name} (${size(zip.size)}) + Signatur\nDanach können alle Pads das Update über CHECK FOR UPDATES installieren.`))return;
+  const box=document.createElement('div');box.className='toast';$('#toast').append(box);
+  const step=t=>box.innerHTML=`<b>Veröffentliche ${esc(ver)} …</b><br><span class="small">${t}</span>`;
+  try{
+    step('Prüfe Datei und GitHub …');
+    const sha=await sha256(zip.blob);
+    if(s.sha256&&s.sha256!==sha)throw new Error('Prüfsumme der ZIP passt nicht zum gespeicherten Wert');
+    if(await ghRest('/releases/tags/'+encodeURIComponent(ver),{ok404:1}))throw new Error(`Release ${ver} gibt es auf GitHub schon`);
+    const main=await ghRest('/git/ref/heads/main'), mc=await ghRest('/git/commits/'+main.object.sha);
+    step(`Lade ${size(zip.size)} hoch – bitte Fenster offen lassen (1–3 Min.) …`);
+    const mk=async(content)=>(await ghRest('/git/blobs',{method:'POST',body:{content,encoding:'base64'}})).sha;
+    const files=[['update.zip',await mk(await blobB64(zip.blob))],['update.zip.sig',await mk(await blobB64(sig.blob))],
+      ['notes.txt',await mk(await txtB64(notes+'\n'))],['version.txt',await mk(await txtB64(ver+'\n'))],
+      ['sha256.txt',await mk(await txtB64(sha+'  update.zip\n'))]];
+    step('Übergebe an GitHub …');
+    const tree=await ghRest('/git/trees',{method:'POST',body:{base_tree:mc.tree.sha,tree:files.map(([n,b])=>({path:'dashboard-upload/'+n,mode:'100644',type:'blob',sha:b}))}});
+    const cm=await ghRest('/git/commits',{method:'POST',body:{message:'Dashboard-Upload '+ver,tree:tree.sha,parents:[main.object.sha]}});
+    const ref=await ghRest('/git/ref/heads/dashboard-upload',{ok404:1});
+    if(ref)await ghRest('/git/refs/heads/dashboard-upload',{method:'PATCH',body:{sha:cm.sha,force:true}});
+    else await ghRest('/git/refs',{method:'POST',body:{ref:'refs/heads/dashboard-upload',sha:cm.sha}});
+    let rel=null;
+    for(let i=0;i<60&&!rel;i++){                       // Action erstellt das Release (meist < 1 Min.)
+      step(`GitHub erstellt das Release … (${i*5} s)`);
+      await new Promise(r=>setTimeout(r,5000));
+      rel=await ghRest('/releases/tags/'+encodeURIComponent(ver),{ok404:1});
+      if(rel&&!(rel.assets||[]).some(a=>a.name==='update.zip.sig'))rel=null;
+    }
+    box.remove();
+    if(!rel)return toast(`Release ${esc(ver)} ist nach 5 Min. noch nicht da. Bitte auf GitHub unter <a href="https://github.com/${esc(ghRepo())}/actions" target="_blank" rel="noopener">Actions</a> nachsehen.`,'err');
+    s.ghUrl=rel.html_url;s.ghDate=new Date().toISOString();s.updated=s.ghDate;if(!s.sha256)s.sha256=sha;
+    await DB.put('records',s);S.records=await DB.all('records');render();markDirty();
+    toast(`Version ${esc(ver)} ist auf GitHub veröffentlicht`,'ok');
+  }catch(e){box.remove();toast('GitHub: '+esc(e.message||e),'err')}
+}
+// ----- Signieren im Browser (wie make_update.py: Ed25519 ueber die ganze update.zip) -----
+// Der private Schluessel wird nur fuer diesen einen Vorgang gelesen: nie gespeichert, nie hochgeladen.
+const SW_PUBKEY='MCowBQYDK2VwAyEAR8fpZynwLGoderXN0yoNiW6hbSpR4LppGohBezSO4aM=';   // = update_pubkey.pem (oeffentlich)
+const b64Bytes=t=>Uint8Array.from(atob(t),c=>c.charCodeAt(0));
+async function swVerify(zip,sig){   // true / false, null = Browser kann kein Ed25519
+  let key;try{key=await crypto.subtle.importKey('spki',b64Bytes(SW_PUBKEY),{name:'Ed25519'},false,['verify'])}catch{return null}
+  return crypto.subtle.verify({name:'Ed25519'},key,await sig.arrayBuffer(),await zip.arrayBuffer());
+}
+async function swSignBlob(zip,pemText){
+  if(!/-----BEGIN PRIVATE KEY-----/.test(pemText))throw new Error('Das ist nicht der private Schlüssel (update_signing_key.pem)');
+  const der=b64Bytes(pemText.replace(/-----[^-]+-----|\s/g,''));
+  let key;try{key=await crypto.subtle.importKey('pkcs8',der,{name:'Ed25519'},false,['sign'])}
+  catch{throw new Error('Schlüssel nicht lesbar – falsche Datei oder Browser zu alt (aktuelles Chrome/Edge/Firefox nötig)')}
+  const sig=new Blob([await crypto.subtle.sign({name:'Ed25519'},key,await zip.arrayBuffer())],{type:'application/octet-stream'});
+  if(await swVerify(zip,sig)!==true)throw new Error('Falscher Schlüssel: Die Pads würden diese Signatur ablehnen');
+  return sig;
+}
+ACT.swsign=d=>{
+  const s=byId(d.id);if(!s)return;
+  const inp=document.createElement('input');inp.type='file';inp.accept='.pem';
+  inp.onchange=async()=>{const kf=inp.files[0];if(!kf)return;
+    try{
+      const zip=s.fileId&&await DB.get('files',s.fileId);
+      if(!zip)throw new Error('Zuerst die update.zip beim Software-Stand hochladen');
+      const sig=await swSignBlob(zip.blob,await kf.text());
+      const m=await saveFile(new File([sig],'update.zip.sig',{type:sig.type}));
+      const old=s.sigFileId;s.sigFileId=m.id;s.updated=new Date().toISOString();
+      await DB.put('records',s);if(old)await DB.del('files',old);
+      S.records=await DB.all('records');render();markDirty();
+      toast(`Version ${esc(s.version)} signiert und geprüft`,'ok');
+    }catch(e){toast(esc(e.message||e),'err')}
+  };
+  inp.click();
 };
 init().catch(e=>{document.body.innerHTML='<pre style="color:#f88;padding:30px">Startfehler: '+esc(e.message||e)+'</pre>'});
 </script>
